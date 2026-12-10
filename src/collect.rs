@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, MissedTickBehavior};
@@ -285,6 +285,50 @@ async fn wait_caps(caps: &mut watch::Receiver<Option<Capabilities>>) -> Option<C
         .and_then(|c| c.clone())
 }
 
+pub const FULL_MEMINFO_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub struct MeminfoSampler {
+    package: String,
+    last_full: Option<(Instant, AppMemory)>,
+    no_local: bool,
+}
+
+impl MeminfoSampler {
+    pub fn wants_full(&self, package: &str, now: Instant) -> bool {
+        self.no_local
+            || self.package != package
+            || self.last_full.as_ref().map_or(true, |(at, _)| {
+                now.duration_since(*at) >= FULL_MEMINFO_EVERY
+            })
+    }
+
+    pub fn full(&mut self, package: &str, m: Option<AppMemory>, now: Instant) -> Option<AppMemory> {
+        if self.package != package {
+            self.package = package.to_string();
+        }
+        self.last_full = m.clone().map(|m| (now, m));
+        m
+    }
+
+    pub fn local(&self, m: Option<AppMemory>) -> Option<AppMemory> {
+        let (_, f) = self.last_full.as_ref()?;
+        let mut m = m.filter(|m| m.pid == f.pid)?;
+        m.java_heap_size_kb = f.java_heap_size_kb;
+        m.java_heap_alloc_kb = f.java_heap_alloc_kb;
+        m.native_heap_size_kb = f.native_heap_size_kb;
+        m.native_heap_alloc_kb = f.native_heap_alloc_kb;
+        m.objects = f.objects;
+        m.sqlite = f.sqlite.clone();
+        Some(m)
+    }
+
+    pub fn local_was_empty(&mut self, full: Option<&AppMemory>) {
+        let same = matches!((&self.last_full, full), (Some((_, f)), Some(m)) if f.pid == m.pid);
+        self.no_local |= same;
+    }
+}
+
 async fn memory_task(
     tx: mpsc::Sender<Update>,
     serial: Option<String>,
@@ -300,18 +344,44 @@ async fn memory_task(
     }
     let shell = Shell::spawn(serial);
     let mut tick = ticker(every);
+    let mut sampler = MeminfoSampler::default();
     loop {
         tick.tick().await;
         let Some(pkg) = package.borrow_and_update().clone() else {
             continue;
         };
-        match shell.exec(format!("dumpsys meminfo {pkg}")).await {
-            Ok(out) => {
-                if tx
-                    .send(Update::AppMemory(parse_app_meminfo(&out)))
-                    .await
-                    .is_err()
-                {
+        let read = |full: bool| {
+            let cmd = if full {
+                format!("dumpsys meminfo {pkg}")
+            } else {
+                format!("dumpsys meminfo --local {pkg}")
+            };
+            let shell = &shell;
+            async move { shell.exec(cmd).await.map(|out| parse_app_meminfo(&out)) }
+        };
+        let now = Instant::now();
+        let result = if sampler.wants_full(&pkg, now) {
+            read(true).await.map(|m| sampler.full(&pkg, m, now))
+        } else {
+            match read(false).await {
+                Ok(local) => {
+                    let empty = local.is_none();
+                    match sampler.local(local) {
+                        Some(m) => Ok(Some(m)),
+                        None => read(true).await.map(|m| {
+                            if empty {
+                                sampler.local_was_empty(m.as_ref());
+                            }
+                            sampler.full(&pkg, m, now)
+                        }),
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        };
+        match result {
+            Ok(sample) => {
+                if tx.send(Update::AppMemory(sample)).await.is_err() {
                     return;
                 }
             }
@@ -495,5 +565,64 @@ pub async fn devices_task(tx: mpsc::Sender<Update>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem(pid: u32, heap: u64, activities: u32) -> AppMemory {
+        AppMemory {
+            pid,
+            pss_kb: 50_000,
+            java_heap_alloc_kb: heap,
+            objects: Some(Objects {
+                activities,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn meminfo_reads_are_mostly_local() {
+        let mut s = MeminfoSampler::default();
+        let t0 = Instant::now();
+        let pkg = "com.example.app";
+        assert!(s.wants_full(pkg, t0));
+        s.full(pkg, Some(mem(10, 3000, 2)), t0);
+        let t1 = t0 + Duration::from_secs(2);
+        assert!(!s.wants_full(pkg, t1));
+        let mut local = mem(10, 0, 0);
+        local.objects = None;
+        local.pss_kb = 51_000;
+        let m = s.local(Some(local)).unwrap();
+        assert_eq!((m.pss_kb, m.java_heap_alloc_kb), (51_000, 3000));
+        assert_eq!(m.objects.unwrap().activities, 2);
+        assert!(s.wants_full(pkg, t0 + FULL_MEMINFO_EVERY));
+        assert!(s.wants_full("com.other", t1));
+    }
+
+    #[test]
+    fn restart_or_empty_local_needs_a_full_read() {
+        let mut s = MeminfoSampler::default();
+        s.full("p", Some(mem(10, 3000, 2)), Instant::now());
+        assert!(s.local(Some(mem(10, 0, 0))).is_some());
+        assert!(s.local(Some(mem(11, 0, 0))).is_none());
+        assert!(s.local(None).is_none());
+    }
+
+    #[test]
+    fn only_a_running_app_proves_local_is_missing() {
+        let t0 = Instant::now();
+        let mut s = MeminfoSampler::default();
+        s.full("p", Some(mem(10, 3000, 2)), t0);
+        s.local_was_empty(None);
+        s.full("p", None, t0);
+        s.full("p", Some(mem(12, 3000, 2)), t0);
+        assert!(!s.wants_full("p", t0));
+        s.local_was_empty(Some(&mem(12, 3000, 2)));
+        assert!(s.wants_full("p", t0));
     }
 }

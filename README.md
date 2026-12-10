@@ -192,6 +192,7 @@ accent = "#ffcc66"
 
 - A phone on USB charges, so the battery current is not your app's drain. Measure power over Wi-Fi adb (`adb tcpip 5555`).
 - `dumpsys meminfo` takes about 0.4 s on the phone, so app memory is sampled every 2 s.
+- A full `dumpsys meminfo` makes the app run a GC before it counts Activities and Views. So PSS is read every 2 s with `--local`, which doesn't touch the app, and the Java heap and object counts every 30 s.
 - Android keeps the last ~120 frames, so at 120 Hz a few can be missed between samples. Jank % and percentiles come from Android's own counters and are exact.
 - Linux cuts thread names to 15 characters.
 
