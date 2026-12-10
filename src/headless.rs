@@ -648,13 +648,9 @@ fn snapshot_ready(s: &Session, groups: Groups) -> bool {
             return false;
         }
     }
-    if groups.power
+    !(groups.power
         && (pending(Source::Battery, s.battery.is_some())
-            || pending(Source::Thermal, s.thermal.is_some()))
-    {
-        return false;
-    }
-    true
+            || pending(Source::Thermal, s.thermal.is_some())))
 }
 
 async fn snapshot(args: SnapshotArgs, common: Common) -> i32 {
