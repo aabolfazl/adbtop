@@ -164,7 +164,7 @@ fn supports(caps: &Capabilities) -> Vec<(Source, Support)> {
             Source::CpuFreq,
             yes_no(
                 caps.cpufreq,
-                "cpufreq files are not readable on this device",
+                "this device does not report its CPU clock speeds",
             ),
         ),
         (

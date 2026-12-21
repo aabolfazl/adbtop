@@ -87,6 +87,8 @@ echo ==S; for s in gfxinfo thermalservice battery deviceidle jobscheduler meminf
 echo ==P; [ -r /proc/pressure/memory ] && echo psi; [ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq ] && echo cpufreq; echo page $(getconf PAGESIZE 2>/dev/null); echo ==E"
 }
 
+const MIN_CLOCK_KHZ: u32 = 10_000;
+
 pub fn parse_probe(output: &str) -> Capabilities {
     let mut caps = Capabilities::default();
     let mut section = 0;
@@ -162,6 +164,11 @@ pub fn parse_probe(output: &str) -> Capabilities {
     caps.release = props.next().unwrap_or_default();
     caps.model = props.next().unwrap_or_default();
     caps.manufacturer = props.next().unwrap_or_default();
+    let listed = !max_khz.is_empty();
+    max_khz.retain(|_, khz| *khz >= MIN_CLOCK_KHZ);
+    if listed && max_khz.is_empty() {
+        caps.cpufreq = false;
+    }
     caps.clusters = build_clusters(&max_khz, &related);
     caps
 }
@@ -1535,6 +1542,17 @@ mod tests {
         assert_eq!(names, ["little", "mid", "big", "prime"]);
         assert_eq!(caps.clusters[1].cores, [4, 5, 6]);
         assert_eq!(caps.cluster_of(8), Some(2));
+    }
+
+    #[test]
+    fn placeholder_clocks_are_not_clocks() {
+        let out = "37\n17\nemulator\ngoogle\n==C\n\
+/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq:2\n/sys/devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq:2\n\
+/sys/devices/system/cpu/cpu0/cpufreq/related_cpus:0\n/sys/devices/system/cpu/cpu1/cpufreq/related_cpus:1\n\
+==S\n==P\ncpufreq\n==E\n";
+        let caps = parse_probe(out);
+        assert!(!caps.cpufreq);
+        assert!(caps.clusters.is_empty());
     }
 
     const MEMINFO: &str = "Applications Memory Usage (in Kilobytes):\n\
