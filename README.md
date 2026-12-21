@@ -72,6 +72,8 @@ adbtop -p com.example.app --capture   # with per-app network capture
 | ![CPU](assets/cpu.png) | ![Memory](assets/memory.png) |
 | **Frames** | **Network** |
 | ![Frames](assets/frames.png) | ![Network](assets/network.png) |
+| **Events** | **Logcat** |
+| ![Events](assets/events.png) | ![Logcat](assets/logcat.png) |
 
 ### Keys
 
