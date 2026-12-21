@@ -20,7 +20,8 @@ description: Measure Android app performance on a connected phone or emulator wi
 | Current values | `adbtop snapshot -p PKG` |
 | Fixed-length recording | `adbtop record -p PKG --duration 60s -o report.json -q` |
 | Fewer collectors, less load | `-m cpu,threads,memory,frames,network,power` (any subset) |
-| One sample per interval | `--samples samples.jsonl` (JSON lines) or `--samples samples.csv` |
+| One sample per interval | `--samples samples.jsonl` (JSON lines, with `events` since the previous line) or `--samples samples.csv` |
+| The app's log | `--logcat app.log`; read it around a crash or a jank spike to see what the app was doing |
 | Per-app network hosts | add `--capture` (see below) |
 | CI gate | `--assert 'frames.janky_pct < 5'`, repeatable; exit code 3 if any check fails |
 

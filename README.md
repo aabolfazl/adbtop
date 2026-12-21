@@ -113,6 +113,7 @@ Every command prints JSON on stdout and progress on stderr, and never asks for i
 adbtop record -p com.example.app --duration 60s > report.json
 adbtop record -p com.example.app -m cpu,memory --samples - -o report.json   # one JSON line per second
 adbtop record -p com.example.app --duration 5m --samples samples.csv -o report.json
+adbtop record -p com.example.app --duration 2m --logcat app.log -o report.json   # with the app's log
 adbtop snapshot -p com.example.app
 adbtop devices
 adbtop packages
@@ -129,6 +130,8 @@ adbtop stop
 ```
 
 The report's `after_markers` section shows what followed each marker: peak CPU, PSS change, bytes downloaded, janky frames and battery drain.
+
+With `--samples` as JSON lines, a line also lists the app events that arrived since the previous one (`"events": [{"t_s", "kind", "label"}]`), so a script sees a crash or a slow Activity start as it happens. `--logcat FILE` saves the app's log lines, including those from before a crash and after the restart.
 
 Fail a CI job on a regression. Each `--assert` is `PATH OP NUMBER` over the report:
 

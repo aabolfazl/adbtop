@@ -940,6 +940,27 @@ pub struct SampleLine<'a> {
     pub net: SampleNet,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<SamplePower>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<SampleEvent<'a>>,
+}
+
+#[derive(Serialize)]
+pub struct SampleEvent<'a> {
+    pub t_s: f32,
+    pub kind: Kind,
+    pub label: &'a str,
+}
+
+pub fn events_after(s: &Session, seen: u64) -> Vec<SampleEvent<'_>> {
+    s.events
+        .iter()
+        .filter(|e| e.seq > seen)
+        .map(|e| SampleEvent {
+            t_s: r1(e.secs as f32),
+            kind: e.kind,
+            label: &e.label,
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -1040,6 +1061,7 @@ pub fn sample_line<'a>(s: &'a Session, marker: Option<&'a str>) -> SampleLine<'a
             }),
         })
         .filter(|p| p.drain_ma.is_some() || p.thermal.is_some()),
+        events: Vec::new(),
     }
 }
 

@@ -166,6 +166,12 @@ pub struct RecordArgs {
     )]
     pub samples: Option<PathBuf>,
     #[arg(
+        long,
+        value_name = "FILE",
+        help = "Save the app's logcat lines to FILE, or the whole device's without -p ('-' = stdout)"
+    )]
+    pub logcat: Option<PathBuf>,
+    #[arg(
         long = "assert",
         value_name = "EXPR",
         help = "Check the report, e.g. 'frames.janky_pct < 5'; exit code 3 if any check fails"

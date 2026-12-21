@@ -199,28 +199,61 @@ impl Sink {
     }
 
     fn line(&mut self, text: &str) {
-        let _ = match self {
-            Sink::Stdout(s) => {
-                let mut lock = s.lock();
-                writeln!(lock, "{text}").and_then(|_| lock.flush())
-            }
-            Sink::File(f) => writeln!(f, "{text}").and_then(|_| f.flush()),
-        };
+        self.lines(std::iter::once(text));
+    }
+
+    fn lines<S: AsRef<str>>(&mut self, lines: impl IntoIterator<Item = S>) {
+        fn put(w: &mut impl Write, lines: impl IntoIterator<Item = impl AsRef<str>>) {
+            let _ = lines
+                .into_iter()
+                .try_for_each(|l| writeln!(w, "{}", l.as_ref()))
+                .and_then(|_| w.flush());
+        }
+        match self {
+            Sink::Stdout(s) => put(&mut s.lock(), lines),
+            Sink::File(f) => put(f, lines),
+        }
     }
 }
 
 struct SampleWriter {
     sink: Sink,
     csv: bool,
+    events_seen: u64,
 }
 
 impl SampleWriter {
     fn write(&mut self, session: &Session, marker: Option<&str>) {
-        let line = report::sample_line(session, marker);
+        let mut line = report::sample_line(session, marker);
         if self.csv {
             self.sink.line(&report::csv_line(&line));
-        } else if let Ok(text) = serde_json::to_string(&line) {
-            self.sink.line(&text);
+        } else {
+            line.events = report::events_after(session, self.events_seen);
+            if let Ok(text) = serde_json::to_string(&line) {
+                self.sink.line(&text);
+            }
+        }
+        self.events_seen = session.events_seen();
+    }
+}
+
+struct LogWriter {
+    sink: Sink,
+    last: u64,
+}
+
+impl LogWriter {
+    fn write(&mut self, s: &Session) {
+        let start = s.log.partition_point(|l| l.seq <= self.last);
+        let all = s.package.is_none();
+        self.sink.lines(
+            s.log
+                .range(start..)
+                .filter(|l| all || s.is_app_line(l))
+                .map(|l| format!("{} {:>5} {} {}: {}", l.time, l.pid, l.level, l.tag, l.msg)),
+        );
+        if let Some(l) = s.log.back() {
+            self.last = l.seq;
         }
     }
 }
@@ -372,7 +405,21 @@ async fn record(args: RecordArgs, common: Common) -> i32 {
                 csv: path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("csv")),
+                events_seen: 0,
             }),
+            Err(e) => {
+                return fail(
+                    "write_failed",
+                    format!("{}: {e}", path.display()),
+                    EXIT_ERROR,
+                )
+            }
+        },
+        None => None,
+    };
+    let mut logcat = match &args.logcat {
+        Some(path) => match Sink::open(path) {
+            Ok(sink) => Some(LogWriter { sink, last: 0 }),
             Err(e) => {
                 return fail(
                     "write_failed",
@@ -441,6 +488,9 @@ async fn record(args: RecordArgs, common: Common) -> i32 {
                     if let Some(w) = samples.as_mut() {
                         w.write(&p.session, pending_marker.as_deref());
                     }
+                    if let Some(w) = logcat.as_mut() {
+                        w.write(&p.session);
+                    }
                     pending_marker = None;
                 }
                 if !warned_capture && !args.quiet && p.capture_started && p.session.capture.snapshot.is_none() && started.elapsed() > Duration::from_secs(12) {
@@ -463,6 +513,9 @@ async fn record(args: RecordArgs, common: Common) -> i32 {
         }
     }
     finish_capture(&p).await;
+    if let Some(w) = logcat.as_mut() {
+        w.write(&p.session);
+    }
     let mut report = report::build(
         &p.session,
         "record",

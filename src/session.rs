@@ -344,6 +344,7 @@ pub struct Marker {
 
 #[derive(Debug, Clone)]
 pub struct AppEvent {
+    pub seq: u64,
     pub tick: u64,
     pub secs: f64,
     pub kind: Kind,
@@ -907,6 +908,7 @@ impl Session {
         self.events.insert(
             at,
             AppEvent {
+                seq: self.events_seen(),
                 tick: self.ticks.saturating_sub(back),
                 secs,
                 kind: e.kind,
@@ -920,6 +922,10 @@ impl Session {
 
     pub fn event_count(&self, kind: Kind) -> u32 {
         self.event_counts[kind.index()]
+    }
+
+    pub fn events_seen(&self) -> u64 {
+        self.event_counts.iter().map(|&n| n as u64).sum()
     }
 
     fn on_fast(&mut self, s: FastSample) {
@@ -1421,6 +1427,12 @@ mod tests {
                 .map(|f| f.1.as_str()),
             Some("crash: NPE")
         );
+        assert_eq!(s.events_seen(), 3);
+        let newer: Vec<&str> = crate::report::events_after(&s, 1)
+            .iter()
+            .map(|e| e.label)
+            .collect();
+        assert_eq!(newer, ["GC", "killed: low memory"]);
 
         let mut report = crate::report::build(&s, "record", crate::collect::Groups::ALL, 15.0);
         let ev = report.events.as_ref().unwrap();
